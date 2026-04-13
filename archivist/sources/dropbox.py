@@ -16,8 +16,8 @@ class DropboxFileHandle(FileHandle):
     """
     Dropbox implementation of FileHandle.
     """
-    def __init__(self, name: str, size: int, mtime: float, source_path: str, source: 'DropboxSource'):
-        super().__init__(name, size, mtime, source_path)
+    def __init__(self, name: str, size: int, mtime: float, source_path: str, source: 'DropboxSource', relative_path: str = ""):
+        super().__init__(name, size, mtime, source_path, relative_path)
         self.source = source
 
     def read(self, chunk_size: int = -1) -> bytes:
@@ -161,13 +161,25 @@ class DropboxSource(Source):
                         # Preserve client_modified as mtime (UTC)
                         # Dropbox SDK returns naive datetime objects assumed to be UTC
                         mtime = entry.client_modified.replace(tzinfo=timezone.utc).timestamp()
-                        
+
+                        # Compute relative path by stripping root_path prefix
+                        relative_path = entry.path_lower
+                        if self.root_path:
+                            normalized_root = self.root_path.rstrip('/')
+                            if entry.path_lower.startswith(normalized_root + "/"):
+                                relative_path = entry.path_lower[len(normalized_root) + 1:]
+                            elif entry.path_lower == normalized_root:
+                                relative_path = entry.name.lower()
+                        elif entry.path_lower.startswith("/"):
+                            relative_path = entry.path_lower.lstrip("/")
+
                         yield DropboxFileHandle(
                             name=entry.name,
                             size=entry.size,
                             mtime=mtime,
                             source_path=entry.path_lower, # Use lower case path as unique identifier
-                            source=self
+                            source=self,
+                            relative_path=relative_path
                         )
                 
                 if not result.has_more:

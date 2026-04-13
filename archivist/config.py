@@ -1,24 +1,40 @@
 import tomllib
 import logging
 import stat
+import platformdirs
 from pathlib import Path
 from typing import Dict, Any, Optional
 
 try:
     import tomli_w
 except ImportError:
-    # This might happen if the environment is not fully set up yet
-    # but we are expected to use it in save_config.
     tomli_w = None
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CONFIG_PATHS = [
-    Path("./archivist.toml"),
-    Path("~/.config/archivist/config.toml").expanduser(),
+# Platform-agnostic paths for user configuration and secrets
+USER_CONFIG_DIR = Path(platformdirs.user_config_dir("archivist", "archivist"))
+DEFAULT_USER_CONFIG_PATH = USER_CONFIG_DIR / "config.toml"
+DEFAULT_SECRETS_PATH = USER_CONFIG_DIR / "secrets.toml"
+
+VALID_LAYOUTS = ["preserve", "type_year", "year_type", "year_month", "flat"]
+
+DEFAULT_EXCLUSIONS = [
+    "**/.*",
+    "**/node_modules/**",
+    "**/__pycache__/**",
+    "**/.git/**",
+    "**/.DS_Store",
+    "**/*.tmp",
+    "**/thumbs.db",
+    "**/desktop.ini"
 ]
 
-DEFAULT_SECRETS_PATH = Path("~/.config/archivist/secrets.toml").expanduser()
+# Search order for "current" or "local" config files
+LOCAL_CONFIG_PATHS = [
+    Path("./.archivist/config.toml"),
+    Path("./archivist.toml"),
+]
 
 def validate_config(config: Dict[str, Any]) -> bool:
     """
@@ -37,10 +53,10 @@ def validate_config(config: Dict[str, Any]) -> bool:
     if not isinstance(repo, dict):
         logger.error("Section 'repository' must be a table")
         return False
-    for field in ["root", "db_path", "log_path"]:
-        if field not in repo:
-            logger.error(f"Section 'repository' missing required field: '{field}'")
-            return False
+    
+    if "root" not in repo:
+        logger.error("Section 'repository' missing required field: 'root'")
+        return False
 
     # ingest section
     ingest = config["ingest"]
@@ -51,7 +67,7 @@ def validate_config(config: Dict[str, Any]) -> bool:
         logger.error("Section 'ingest' missing 'layout'")
         return False
     
-    valid_layouts = ["type_year", "year_type", "year_month", "flat"]
+    valid_layouts = ["preserve", "type_year", "year_type", "year_month", "flat"]
     if ingest["layout"] not in valid_layouts:
         logger.error(f"Invalid layout '{ingest['layout']}'. Must be one of: {valid_layouts}")
         return False
@@ -93,48 +109,103 @@ def validate_config(config: Dict[str, Any]) -> bool:
 
 def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
     """
-    Load configuration from a specified path or default locations.
-    Merges secrets from the secrets file into a 'secrets' key.
+    Load configuration with a multi-level resolution strategy:
+    1. Load user-level config (~/.config/archivist/config.toml or equivalent)
+    2. Load repo-level or local config (config_path or discovery)
+    3. Merge secrets from user-level secrets.toml
     """
-    if config_path:
-        paths_to_check = [Path(config_path)]
-    else:
-        paths_to_check = DEFAULT_CONFIG_PATHS
-
-    loaded_path = None
     config_data: Dict[str, Any] = {}
+    config_loaded = False
+    
+    # --- Level 1: User-level config ---
+    if DEFAULT_USER_CONFIG_PATH.exists():
+        try:
+            with open(DEFAULT_USER_CONFIG_PATH, "rb") as f:
+                config_data.update(tomllib.load(f))
+                config_loaded = True
+        except Exception as e:
+            logger.warning(f"Failed to load user config from {DEFAULT_USER_CONFIG_PATH}: {e}")
+
+    # --- Level 2: Repo-level / Local config ---
+    paths_to_check = []
+    if config_path:
+        paths_to_check.append(Path(config_path))
+    else:
+        # Check local discovery paths FIRST (local context wins)
+        paths_to_check.extend(LOCAL_CONFIG_PATHS)
+        
+        # Then check for active_repository in user config
+        active_repo = config_data.get("active_repository")
+        if active_repo:
+            paths_to_check.append(Path(active_repo).expanduser() / ".archivist" / "config.toml")
+
+    repo_config: Dict[str, Any] = {}
+    loaded_repo_path: Optional[Path] = None
 
     for path in paths_to_check:
         if path.exists():
             try:
                 with open(path, "rb") as f:
-                    config_data = tomllib.load(f)
-                    loaded_path = path
+                    repo_config = tomllib.load(f)
+                    loaded_repo_path = path.resolve()
+                    config_loaded = True
                     break
             except Exception as e:
-                logger.error(f"Failed to load config from {path}: {e}")
-                raise
+                logger.error(f"Failed to load repo config from {path}: {e}")
+                continue
 
-    if not loaded_path:
-        raise FileNotFoundError(f"No configuration file found in {paths_to_check}")
+    if not config_loaded:
+        raise FileNotFoundError(f"No configuration file found. Checked: {paths_to_check + [DEFAULT_USER_CONFIG_PATH]}")
 
-    # Determine secrets path
+    # Merge repo config into user config
+    if repo_config:
+        for section in ["repository", "ingest", "exclusions", "sources"]:
+            if section in repo_config:
+                if section in config_data and isinstance(config_data[section], dict) and isinstance(repo_config[section], dict):
+                    config_data[section].update(repo_config[section])
+                else:
+                    config_data[section] = repo_config[section]
+
+    # --- Post-processing: Resolve Paths ---
+    if "repository" not in config_data:
+        config_data["repository"] = {}
+
+    # Infer root if missing but we found a repo config
+    if "root" not in config_data["repository"] and loaded_repo_path:
+        # If we found it in .archivist/config.toml, root is parent of parent
+        if loaded_repo_path.parent.name == ".archivist":
+            config_data["repository"]["root"] = str(loaded_repo_path.parent.parent)
+        # If we found it in ./archivist.toml, root is parent
+        else:
+            config_data["repository"]["root"] = str(loaded_repo_path.parent)
+
+    repo_root = config_data["repository"].get("root")
+    if repo_root:
+        repo_root_path = Path(repo_root).expanduser().resolve()
+        config_data["repository"]["root"] = str(repo_root_path)
+        
+        # Default db_path and log_path if not specified, keeping them inside the repo
+        dot_archivist = repo_root_path / ".archivist"
+        if "db_path" not in config_data["repository"]:
+            config_data["repository"]["db_path"] = str(dot_archivist / "archivist.db")
+        if "log_path" not in config_data["repository"]:
+            config_data["repository"]["log_path"] = str(dot_archivist / "archivist.log")
+
+    # --- Level 3: Secrets ---
     secrets_file_cfg = config_data.get("secrets_file", {})
     if isinstance(secrets_file_cfg, dict) and "path" in secrets_file_cfg:
         secrets_path = Path(secrets_file_cfg["path"]).expanduser()
     else:
         secrets_path = DEFAULT_SECRETS_PATH
 
-    # Load and merge secrets
     config_data["secrets"] = {}
     if secrets_path.exists():
-        # Check permissions - warn if world-readable
         try:
             mode = secrets_path.stat().st_mode
             if mode & (stat.S_IRGRP | stat.S_IWGRP | stat.S_IXGRP | 
                       stat.S_IROTH | stat.S_IWOTH | stat.S_IXOTH):
                 logger.warning(
-                    f"Secrets file '{secrets_path}' is world-readable or group-readable! "
+                    f"Secrets file '{secrets_path}' is insecure! "
                     f"Permissions should be restricted (e.g., chmod 600)."
                 )
             
@@ -143,8 +214,6 @@ def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
                 config_data["secrets"] = secrets_data
         except Exception as e:
             logger.error(f"Error reading secrets file {secrets_path}: {e}")
-            # We don't necessarily want to crash if secrets fail to load, 
-            # but we should definitely log it.
     
     return config_data
 
@@ -164,3 +233,22 @@ def save_config(config: Dict[str, Any], config_path: Path) -> None:
     
     with open(config_path, "wb") as f:
         tomli_w.dump(config_to_save, f)
+
+def set_active_repository(repo_path: Path) -> None:
+    """
+    Update the user's global configuration to record the new repository's path
+    as the active_repository.
+    """
+    repo_path = Path(repo_path).resolve()
+    
+    user_config: Dict[str, Any] = {}
+    if DEFAULT_USER_CONFIG_PATH.exists():
+        try:
+            with open(DEFAULT_USER_CONFIG_PATH, "rb") as f:
+                user_config = tomllib.load(f)
+        except Exception as e:
+            logger.warning(f"Failed to load existing user config at {DEFAULT_USER_CONFIG_PATH}: {e}")
+
+    user_config["active_repository"] = str(repo_path)
+    
+    save_config(user_config, DEFAULT_USER_CONFIG_PATH)

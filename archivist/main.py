@@ -1,4 +1,5 @@
 import typer
+import click
 import logging
 import json
 import tempfile
@@ -12,6 +13,7 @@ from pathlib import Path
 import archivist.config as config_lib
 import archivist.db as db_lib
 import archivist.ingestor as ingestor_lib
+import archivist.init as init_lib
 from archivist.sources.base import Source, FileHandle
 
 app = typer.Typer(help="Archivist CLI - Personal Media Archiving Tool.")
@@ -80,6 +82,9 @@ def main(
     """
     Archivist CLI - Personal Media Archiving Tool.
     """
+    if ctx.invoked_subcommand == "init":
+        return
+
     try:
         cfg = config_lib.load_config(config)
         if not config_lib.validate_config(cfg):
@@ -89,18 +94,98 @@ def main(
         
         log_path = cfg.get("repository", {}).get("log_path")
         if log_path:
-            log_file = Path(log_path).expanduser()
-            log_file.parent.mkdir(parents=True, exist_ok=True)
-            file_handler = logging.FileHandler(log_file)
-            file_handler.setLevel(logging.DEBUG)
-            file_handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
-            logging.getLogger().addHandler(file_handler)
+            init_lib.setup_repo_logging(Path(log_path).expanduser())
             
     except FileNotFoundError as e:
         console.print(f"[red]Error: {e}[/red]")
         raise typer.Exit(code=1)
     except Exception as e:
         console.print(f"[red]Error loading config: {e}[/red]")
+        raise typer.Exit(code=1)
+
+@app.command()
+def init(
+    path: Optional[Path] = typer.Argument(
+        None, 
+        help="Path where the repository should be initialized.",
+        file_okay=False,
+        dir_okay=True,
+        writable=True,
+        resolve_path=True,
+    ),
+):
+    """
+    Initialize a new archivist repository with interactive setup.
+    """
+    console.print("[bold cyan]Archivist Repository Initialization[/bold cyan]")
+    
+    if path is None:
+        path = Path.cwd()
+    
+    # Interactive prompts
+    repo_path_str = typer.prompt("Repository root", default=str(path))
+    repo_path = Path(repo_path_str).resolve()
+    
+    # Check for existing repository
+    dot_archivist = repo_path / ".archivist"
+    if dot_archivist.exists():
+        expected_files = ["archivist.db", "config.toml", "archivist.log"]
+        missing_files = [f for f in expected_files if not (dot_archivist / f).exists()]
+        
+        if not missing_files:
+            console.print(f"\n[yellow]Repository already exists at {repo_path}.[/yellow]")
+            if not typer.confirm("Re-verify/initialize anyway?", default=False):
+                raise typer.Exit()
+        else:
+            console.print(f"\n[yellow]Partial repository found at {repo_path}.[/yellow]")
+            console.print(f"Missing files: {', '.join(missing_files)}")
+            if not typer.confirm("Repair/complete initialization?", default=True):
+                raise typer.Exit()
+
+    layout = typer.prompt(
+        "Organization layout",
+        default="preserve",
+        type=click.Choice(["preserve", "type_year", "year_type", "year_month", "flat"])
+    )
+    
+    add_std_exclusions = typer.confirm("Add standard exclusions (.DS_Store, *.tmp, etc.)?", default=True)
+    
+    exclusions = None
+    if add_std_exclusions:
+        exclusions = [
+            "**/.*",
+            "**/node_modules/**",
+            "**/__pycache__/**",
+            "**/.git/**",
+            "**/.DS_Store",
+            "**/*.tmp",
+            "**/thumbs.db",
+            "**/desktop.ini"
+        ]
+    else:
+        exclusions = []
+
+    console.print(f"\nInitializing repository at: [green]{repo_path}[/green]")
+    
+    try:
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            console=console
+        ) as progress:
+            progress.add_task(description="Creating repository structure...", total=None)
+            init_lib.initialize_repository(
+                target_path=repo_path,
+                organization_layout=layout,
+                exclusion_patterns=exclusions
+            )
+            
+        console.print(f"\n[bold green]Success![/bold green] Repository initialized.")
+        console.print(f"Database and config created in [cyan]{repo_path}/.archivist/[/cyan]")
+        console.print(f"Global active repository set to [cyan]{repo_path}[/cyan]")
+        
+    except Exception as e:
+        console.print(f"\n[bold red]Error:[/bold red] Failed to initialize repository: {e}")
         raise typer.Exit(code=1)
 
 @app.command()
@@ -282,7 +367,8 @@ def ingest(
                             config=cfg,
                             source_name=name,
                             run_id=run_id,
-                            dry_run=dry_run
+                            dry_run=dry_run,
+                            relative_path=handle.relative_path
                         )
                         
                         if success:

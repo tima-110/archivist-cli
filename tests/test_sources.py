@@ -10,7 +10,7 @@ from archivist.sources.local import LocalSource, LocalFileHandle
 class DummyFileHandle(FileHandle):
     def read(self, chunk_size: int = -1) -> bytes:
         return b"dummy content"
-    
+
     def open(self):
         return None
 
@@ -33,6 +33,11 @@ def test_base_file_handle_initialization():
     assert handle.size == 100
     assert handle.mtime == 1234567.89
     assert handle.source_path == "/tmp/test.txt"
+    assert handle.relative_path == ""
+
+def test_base_file_handle_relative_path():
+    handle = DummyFileHandle("test.txt", 100, 1234567.89, "/tmp/test.txt", relative_path="project/test.txt")
+    assert handle.relative_path == "project/test.txt"
 
 def test_base_source_delete_raises_not_implemented():
     source = DummySource("test", {})
@@ -78,6 +83,10 @@ def test_local_source_scan_basic(tmp_path):
     assert f1.size == 8
     assert f1.mtime > 0
     assert f1.source_path == str(file1.absolute())
+    assert f1.relative_path == "file1.txt"
+
+    f2 = next(f for f in files if f.name == "file2.txt")
+    assert f2.relative_path == str(Path("subdir/file2.txt"))
 
 def test_local_source_scan_exclusions(tmp_path):
     # Create files

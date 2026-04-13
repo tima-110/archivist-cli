@@ -2,7 +2,7 @@ import pytest
 import sqlite3
 import datetime
 from pathlib import Path
-from archivist.db import initialize_db, add_file_record, get_file_by_hash, start_ingest_run, update_ingest_run, finish_ingest_run
+from archivist.db import initialize_db, add_file_record, get_file_by_hash, get_file_by_repo_path, update_repo_path, start_ingest_run, update_ingest_run, finish_ingest_run
 
 @pytest.fixture
 def db_conn(tmp_path):
@@ -39,12 +39,13 @@ def test_add_and_get_file_record(db_conn):
         "mime_type": "text/plain",
         "source_name": "main_source",
         "source_path": "/home/user/file.txt",
+        "source_relative_path": "file.txt",
         "file_mtime": 1616666666.0,
         "file_ctime": 1616666660.0
     }
-    
+
     add_file_record(db_conn, file_data)
-    
+
     # Retrieve it
     record = get_file_by_hash(db_conn, "fake-hash-123")
     assert record is not None
@@ -52,6 +53,7 @@ def test_add_and_get_file_record(db_conn):
     assert record["repo_path"] == "repo/file.txt"
     assert record["size_bytes"] == 1024
     assert record["ingested_at"] is not None
+    assert record["source_relative_path"] == "file.txt"
     # Verify we can parse the timestamp
     datetime.datetime.fromisoformat(record["ingested_at"])
 
@@ -114,3 +116,86 @@ def test_ingest_run_lifecycle(db_conn):
     assert run["status"] == "complete"
     assert run["finished_at"] is not None
     datetime.datetime.fromisoformat(run["finished_at"])
+
+def test_get_file_by_repo_path(db_conn):
+    """Verify retrieving a non-duplicate file record by repo_path."""
+    file_data = {
+        "sha256": "repo-path-test-hash",
+        "repo_path": "my-app/src/main.py",
+        "original_name": "main.py",
+        "size_bytes": 256,
+        "mime_type": "text/x-python",
+        "source_name": "projects",
+        "source_path": "/home/user/projects/my-app/src/main.py",
+        "source_relative_path": "my-app/src/main.py",
+        "file_mtime": 1700000000.0,
+        "file_ctime": 1700000000.0,
+        "is_duplicate": 0
+    }
+    add_file_record(db_conn, file_data)
+
+    record = get_file_by_repo_path(db_conn, "my-app/src/main.py")
+    assert record is not None
+    assert record["sha256"] == "repo-path-test-hash"
+    assert record["original_name"] == "main.py"
+
+def test_get_file_by_repo_path_skips_duplicates(db_conn):
+    """Verify that get_file_by_repo_path only returns non-duplicate records."""
+    # Add canonical record
+    file_data = {
+        "sha256": "canonical-hash",
+        "repo_path": "my-app/src/main.py",
+        "original_name": "main.py",
+        "size_bytes": 256,
+        "source_name": "projects",
+        "source_path": "/home/user/projects/my-app/src/main.py",
+        "file_mtime": 1700000000.0,
+        "file_ctime": 1700000000.0,
+        "is_duplicate": 0
+    }
+    add_file_record(db_conn, file_data)
+
+    # Add duplicate record pointing to same repo_path
+    dup_data = {
+        "sha256": "dup:canonical-hash:projects:/other/path/main.py",
+        "repo_path": "my-app/src/main.py",
+        "original_name": "main.py",
+        "size_bytes": 256,
+        "source_name": "projects",
+        "source_path": "/other/path/main.py",
+        "file_mtime": 1700000000.0,
+        "file_ctime": 1700000000.0,
+        "is_duplicate": 1,
+        "duplicate_of": "canonical-hash"
+    }
+    add_file_record(db_conn, dup_data)
+
+    record = get_file_by_repo_path(db_conn, "my-app/src/main.py")
+    assert record is not None
+    assert record["sha256"] == "canonical-hash"
+    assert record["is_duplicate"] == 0
+
+def test_update_repo_path(db_conn):
+    """Verify updating a file record's repo_path."""
+    file_data = {
+        "sha256": "update-test-hash",
+        "repo_path": "my-app/src/main.py",
+        "original_name": "main.py",
+        "size_bytes": 256,
+        "source_name": "projects",
+        "source_path": "/home/user/projects/my-app/src/main.py",
+        "file_mtime": 1700000000.0,
+        "file_ctime": 1700000000.0,
+        "is_duplicate": 0
+    }
+    add_file_record(db_conn, file_data)
+
+    update_repo_path(db_conn, "my-app/src/main.py", "my-app/src/main.py.01")
+
+    record = get_file_by_repo_path(db_conn, "my-app/src/main.py.01")
+    assert record is not None
+    assert record["sha256"] == "update-test-hash"
+
+    # Old path should no longer have a non-duplicate record
+    old_record = get_file_by_repo_path(db_conn, "my-app/src/main.py")
+    assert old_record is None

@@ -26,7 +26,7 @@ class ArchiveFileHandle(FileHandle):
             mtime = 0
             
         source_path = f"archive://{archive_path}::{internal_path}"
-        super().__init__(path.name, size, mtime, source_path)
+        super().__init__(path.name, size, mtime, source_path, relative_path=internal_path)
         self.path = path
 
     def read(self, chunk_size: int = -1) -> bytes:

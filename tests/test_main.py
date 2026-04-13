@@ -69,6 +69,7 @@ def test_status_with_valid_config(valid_config_file):
         "size_bytes": 1024 * 1024, # 1 MB
         "source_name": "my_local",
         "source_path": "/home/user/file.txt",
+        "source_relative_path": "file.txt",
         "file_mtime": 1616666666.0,
         "file_ctime": 1616666660.0
     }
@@ -113,10 +114,10 @@ def test_ingest_with_valid_config(valid_config_file):
 
 def test_invalid_config_fails(tmp_path):
     config_path = tmp_path / "invalid_config.toml"
-    # Missing required section 'repository'
+    # Missing required section 'ingest' (repository will be inferred, but ingest is required)
     content = """
-[ingest]
-layout = "type_year"
+[repository]
+root = "/tmp/archivist"
 [exclusions]
 patterns = []
 """
@@ -138,8 +139,9 @@ def test_missing_config_fails(tmp_path):
         assert "does not exist" in result.stdout
 
 def test_no_config_found_fails(tmp_path, monkeypatch):
-    # Mocking DEFAULT_CONFIG_PATHS to ensure no config is found in default locations
-    monkeypatch.setattr("archivist.config.DEFAULT_CONFIG_PATHS", [tmp_path / "nothing.toml"])
+    # Mocking config paths to ensure no config is found in default locations
+    monkeypatch.setattr("archivist.config.DEFAULT_USER_CONFIG_PATH", tmp_path / "nothing_user.toml")
+    monkeypatch.setattr("archivist.config.LOCAL_CONFIG_PATHS", [tmp_path / "nothing_local.toml"])
     
     result = runner.invoke(app, ["status"])
     assert result.exit_code == 1

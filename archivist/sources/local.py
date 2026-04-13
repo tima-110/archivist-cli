@@ -11,7 +11,7 @@ class LocalFileHandle(FileHandle):
     """
     Local filesystem implementation of FileHandle.
     """
-    def __init__(self, path: Path, source_path: str):
+    def __init__(self, path: Path, source_path: str, relative_path: str = ""):
         # Use .stat() to follow symlinks for metadata
         try:
             st = path.stat()
@@ -20,8 +20,8 @@ class LocalFileHandle(FileHandle):
         except (OSError, PermissionError):
             size = 0
             mtime = 0
-            
-        super().__init__(path.name, size, mtime, source_path)
+
+        super().__init__(path.name, size, mtime, source_path, relative_path)
         self.path = path
 
     def read(self, chunk_size: int = -1) -> bytes:
@@ -92,9 +92,19 @@ class LocalSource(Source):
                                 # Follow symlinked directory by adding it to the queue
                                 paths_to_process.append(p)
                             elif p.is_file():
-                                yield LocalFileHandle(p, str(p.absolute()))
+                                abs_path = str(p.absolute())
+                                try:
+                                    rel = str(p.relative_to(base_path))
+                                except ValueError:
+                                    rel = ""
+                                yield LocalFileHandle(p, abs_path, relative_path=rel)
                         elif p.is_file():
-                            yield LocalFileHandle(p, str(p.absolute()))
+                            abs_path = str(p.absolute())
+                            try:
+                                rel = str(p.relative_to(base_path))
+                            except ValueError:
+                                rel = ""
+                            yield LocalFileHandle(p, abs_path, relative_path=rel)
                         elif p.is_dir():
                             # Mark regular directories as visited to avoid redundant scans
                             try:

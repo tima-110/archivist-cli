@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS files (
     mime_type       TEXT,
     source_name     TEXT NOT NULL,           -- name field from config source
     source_path     TEXT NOT NULL,           -- original path/url on source
+    source_relative_path TEXT,               -- path relative to source root at ingest time
     file_mtime      REAL,                    -- original file mtime (Unix timestamp)
     file_ctime      REAL,                    -- original file ctime
     ingested_at     TEXT NOT NULL,           -- ISO8601 UTC
@@ -41,19 +42,6 @@ CREATE TABLE IF NOT EXISTS ingest_runs (
 );
 """
 
-def initialize_db(db_path: str | Path) -> sqlite3.Connection:
-    """Initialize the SQLite database with the required tables and indexes."""
-    db_path = Path(db_path)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    
-    with conn:
-        conn.executescript(SCHEMA)
-    
-    return conn
-
 def add_file_record(conn: sqlite3.Connection, file_data: Dict[str, Any]) -> None:
     """Add a file record to the database."""
     # Ensure ingested_at is set if not provided
@@ -71,6 +59,19 @@ def get_file_by_hash(conn: sqlite3.Connection, sha256: str) -> Optional[sqlite3.
     """Retrieve a file record by its SHA256 hash."""
     cursor = conn.execute("SELECT * FROM files WHERE sha256 = ?", (sha256,))
     return cursor.fetchone()
+
+def get_file_by_repo_path(conn: sqlite3.Connection, repo_path: str) -> Optional[sqlite3.Row]:
+    """Retrieve a non-duplicate file record by its repo_path."""
+    cursor = conn.execute(
+        "SELECT * FROM files WHERE repo_path = ? AND is_duplicate = 0 LIMIT 1",
+        (repo_path,)
+    )
+    return cursor.fetchone()
+
+def update_repo_path(conn: sqlite3.Connection, old_path: str, new_path: str) -> None:
+    """Update the repo_path of a file record (used during collision resolution)."""
+    with conn:
+        conn.execute("UPDATE files SET repo_path = ? WHERE repo_path = ?", (new_path, old_path))
 
 def start_ingest_run(conn: sqlite3.Connection, source_name: str) -> int:
     """Start an ingest run and return the run_id."""
@@ -102,3 +103,22 @@ def finish_ingest_run(conn: sqlite3.Connection, run_id: int, status: str) -> Non
     
     with conn:
         conn.execute(query, (finished_at, status, run_id))
+
+def initialize_db(db_path: str | Path) -> sqlite3.Connection:
+    """Initialize the SQLite database with the required tables and indexes."""
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+
+    with conn:
+        conn.executescript(SCHEMA)
+
+    # Migration: add source_relative_path column if missing
+    try:
+        conn.execute("ALTER TABLE files ADD COLUMN source_relative_path TEXT")
+    except sqlite3.OperationalError:
+        pass  # Column already exists
+
+    return conn

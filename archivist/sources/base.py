@@ -6,11 +6,12 @@ class FileHandle(ABC):
     Interface for a file identified by a Source.
     Provides metadata and a way to read file content.
     """
-    def __init__(self, name: str, size: int, mtime: float, source_path: str):
+    def __init__(self, name: str, size: int, mtime: float, source_path: str, relative_path: str = ""):
         self.name = name
         self.size = size
         self.mtime = mtime
         self.source_path = source_path
+        self.relative_path = relative_path
 
     @abstractmethod
     def read(self, chunk_size: int = -1) -> bytes:

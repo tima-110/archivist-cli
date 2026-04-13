@@ -14,8 +14,8 @@ class FTPFileHandle(FileHandle):
     """
     FTP implementation of FileHandle.
     """
-    def __init__(self, name: str, size: int, mtime: float, source_path: str, source: 'FTPSource'):
-        super().__init__(name, size, mtime, source_path)
+    def __init__(self, name: str, size: int, mtime: float, source_path: str, source: 'FTPSource', relative_path: str = ""):
+        super().__init__(name, size, mtime, source_path, relative_path)
         self.source = source
 
     def read(self, chunk_size: int = -1) -> bytes:
@@ -188,13 +188,23 @@ class FTPSource(Source):
                         if mtime_str:
                             try:
                                 # MLSD modify format: YYYYMMDDHHMMSS[.sss] (UTC)
-                                # We take the first 14 characters for YYYYMMDDHHMMSS
+                                # We take the first 14 characters for YYYYMMDD%H%M%S
                                 dt = datetime.strptime(mtime_str[:14], "%Y%m%d%H%M%S")
                                 mtime = dt.replace(tzinfo=timezone.utc).timestamp()
                             except ValueError:
                                 pass
-                        
-                        yield FTPFileHandle(name, size, mtime, full_path, self)
+
+                        # Compute relative path by stripping remote_path prefix
+                        rel_path = full_path
+                        base = self.remote_path.rstrip('/')
+                        if base and full_path.startswith(base + "/"):
+                            rel_path = full_path[len(base) + 1:]
+                        elif base and full_path == base:
+                            rel_path = name
+                        elif full_path.startswith("/"):
+                            rel_path = full_path.lstrip("/")
+
+                        yield FTPFileHandle(name, size, mtime, full_path, self, relative_path=rel_path)
             except ftplib.error_perm as e:
                 # If MLSD is not supported (usually 500 or 502), fallback to LIST
                 if any(err_code in str(e) for err_code in ('500', '502')):
@@ -241,7 +251,18 @@ class FTPSource(Source):
                 # LIST doesn't provide a reliably parseable timestamp without more complexity.
                 # MDTM could be used for files individually but it's inefficient for scan.
                 mtime = 0.0
-                yield FTPFileHandle(name, size, mtime, full_path, self)
+
+                # Compute relative path by stripping remote_path prefix
+                rel_path = full_path
+                base = self.remote_path.rstrip('/')
+                if base and full_path.startswith(base + "/"):
+                    rel_path = full_path[len(base) + 1:]
+                elif base and full_path == base:
+                    rel_path = name
+                elif full_path.startswith("/"):
+                    rel_path = full_path.lstrip("/")
+
+                yield FTPFileHandle(name, size, mtime, full_path, self, relative_path=rel_path)
 
     def _open_file(self, path: str) -> BinaryIO:
         """

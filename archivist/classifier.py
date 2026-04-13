@@ -1,7 +1,7 @@
 import datetime
 import logging
 from pathlib import Path
-from typing import Optional, Dict
+from typing import Optional, Dict, Set
 
 from PIL import Image
 # ExifTags is imported for potential future use or documentation of IDs
@@ -22,7 +22,7 @@ EXTENSION_MAP: Dict[str, str] = {
     "bmp": "Images",
     "webp": "Images",
     "svg": "Images",
-    
+
     # Video
     "mp4": "Video",
     "mov": "Video",
@@ -32,7 +32,7 @@ EXTENSION_MAP: Dict[str, str] = {
     "wmv": "Video",
     "flv": "Video",
     "webm": "Video",
-    
+
     # Audio
     "mp3": "Audio",
     "flac": "Audio",
@@ -42,7 +42,7 @@ EXTENSION_MAP: Dict[str, str] = {
     "m4a": "Audio",
     "wma": "Audio",
     "aiff": "Audio",
-    
+
     # Documents
     "pdf": "Documents",
     "doc": "Documents",
@@ -55,7 +55,7 @@ EXTENSION_MAP: Dict[str, str] = {
     "pages": "Documents",
     "numbers": "Documents",
     "key": "Documents",
-    
+
     # Code
     "py": "Code",
     "js": "Code",
@@ -75,7 +75,7 @@ EXTENSION_MAP: Dict[str, str] = {
     "toml": "Code",
     "json": "Code",
     "xml": "Code",
-    
+
     # Archives
     "zip": "Archives",
     "tar": "Archives",
@@ -84,6 +84,10 @@ EXTENSION_MAP: Dict[str, str] = {
     "7z": "Archives",
     "rar": "Archives"
 }
+
+# Extensions that should be filed by year in the 'preserve' layout
+# (typically family photos that benefit from chronological organization)
+YEAR_BASED_EXTENSIONS: Set[str] = {"jpg", "jpeg"}
 
 def get_file_category(file_path: Path) -> str:
     """
@@ -135,24 +139,69 @@ def get_exif_date(file_path: Path) -> Optional[datetime.datetime]:
         
     return None
 
-def classify_file(file_path: Path, layout: str = "type_year") -> Path:
+def classify_file(file_path: Path, layout: str = "preserve", relative_path: str = "", year_file_types: Optional[Set[str]] = None) -> Path:
     """
     Determine the destination subfolder for a file based on its metadata and layout.
-    
+
     The date is determined by (in order of priority):
     1. EXIF DateTimeOriginal
     2. File modification time (mtime)
     3. File creation time (ctime)
     4. Current date (last resort)
-    
+
     Args:
         file_path: Path to the source file.
-        layout: The layout strategy to use ('type_year', 'year_type', 'year_month', 'flat').
-        
+        layout: The layout strategy to use ('preserve', 'type_year', 'year_type', 'year_month', 'flat').
+        relative_path: Path relative to source root (used by 'preserve' layout).
+        year_file_types: Set of extensions that should be filed by year in 'preserve' mode.
+                        Defaults to YEAR_BASED_EXTENSIONS if not provided.
+
     Returns:
         A relative Path representing the destination subfolder (e.g., Images/2008).
     """
     category = get_file_category(file_path)
+
+    if layout == "preserve":
+        ext = file_path.suffix.lower().lstrip('.')
+        effective_yft = year_file_types if year_file_types is not None else YEAR_BASED_EXTENSIONS
+        if ext in effective_yft:
+            # Year-based file types (e.g. JPEGs) → Category/Year pattern
+            year = _get_file_year(file_path)
+            return Path(category) / year
+        else:
+            # Preserve source directory structure
+            if relative_path:
+                return Path(relative_path).parent
+            else:
+                return Path(".")
+
+    year = _get_file_year(file_path)
+
+    if layout == "year_type":
+        return Path(year) / category
+    elif layout == "year_month":
+        month = _get_file_month(file_path)
+        return Path(year) / month
+    elif layout == "flat":
+        return Path(".")
+    else:
+        # Default to type_year (Category/Year/)
+        return Path(category) / year
+
+
+def _get_file_year(file_path: Path) -> str:
+    """
+    Determine the year for a file based on its metadata.
+
+    Priority:
+    1. EXIF DateTimeOriginal
+    2. File modification time (mtime)
+    3. File creation time (ctime)
+    4. Current date (last resort)
+
+    Returns:
+        The year as a string (e.g., '2008').
+    """
     dt: Optional[datetime.datetime] = None
 
     # 1. EXIF DateTimeOriginal
@@ -162,7 +211,6 @@ def classify_file(file_path: Path, layout: str = "type_year") -> Path:
         try:
             stat = file_path.stat()
             # 2. File modification time (mtime)
-            # st_mtime is a float representing seconds since epoch
             dt = datetime.datetime.fromtimestamp(stat.st_mtime)
         except Exception:
             # 3. File creation time (ctime)
@@ -176,15 +224,25 @@ def classify_file(file_path: Path, layout: str = "type_year") -> Path:
     if not dt:
         dt = datetime.datetime.now()
 
-    year = str(dt.year)
-    month = f"{dt.month:02d}"
+    return str(dt.year)
 
-    if layout == "year_type":
-        return Path(year) / category
-    elif layout == "year_month":
-        return Path(year) / month
-    elif layout == "flat":
-        return Path(".")
-    else:
-        # Default to type_year (Category/Year/)
-        return Path(category) / year
+def _get_file_month(file_path: Path) -> str:
+    """
+    Determine the month for a file based on its metadata.
+
+    Uses the same priority as _get_file_year.
+
+    Returns:
+        The month as a zero-padded string (e.g., '03').
+    """
+    dt: Optional[datetime.datetime] = None
+    dt = get_exif_date(file_path)
+    if not dt:
+        try:
+            dt = datetime.datetime.fromtimestamp(file_path.stat().st_mtime)
+        except Exception:
+            try:
+                dt = datetime.datetime.fromtimestamp(file_path.stat().st_ctime)
+            except Exception:
+                dt = datetime.datetime.now()
+    return f"{dt.month:02d}"

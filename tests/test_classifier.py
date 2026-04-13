@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from archivist.classifier import get_file_category, get_exif_date, classify_file, EXTENSION_MAP
+from archivist.classifier import get_file_category, get_exif_date, classify_file, _get_file_year, _get_file_month, YEAR_BASED_EXTENSIONS, EXTENSION_MAP
 
 def test_get_file_category_known_extensions():
     assert get_file_category(Path("photo.jpg")) == "Images"
@@ -116,15 +116,61 @@ def test_classify_file_layouts():
     # We'll use a fixed date by mocking get_exif_date
     with patch("archivist.classifier.get_exif_date") as mock_get_exif:
         mock_get_exif.return_value = datetime.datetime(2023, 3, 15)
-        
+
         test_path = Path("test.jpg")
-        
+
         assert classify_file(test_path, layout="type_year") == Path("Images/2023")
         assert classify_file(test_path, layout="year_type") == Path("2023/Images")
         assert classify_file(test_path, layout="year_month") == Path("2023/03")
         assert classify_file(test_path, layout="flat") == Path(".")
-        # Default
+        assert classify_file(test_path, layout="preserve", relative_path="Photos/vacation/test.jpg") == Path("Images/2023")
+        # Default (preserve)
         assert classify_file(test_path) == Path("Images/2023")
+
+def test_classify_file_preserve_layout():
+    """Test the preserve layout with relative paths and year_file_types."""
+    with patch("archivist.classifier.get_exif_date") as mock_get_exif:
+        mock_get_exif.return_value = datetime.datetime(2023, 3, 15)
+
+        # JPEG with relative_path: should go to Category/Year (year-based)
+        jpeg_path = Path("photo.jpg")
+        assert classify_file(jpeg_path, layout="preserve", relative_path="vacation/photo.jpg") == Path("Images/2023")
+
+        # Non-JPEG with relative_path: should preserve directory structure
+        py_path = Path("main.py")
+        assert classify_file(py_path, layout="preserve", relative_path="my-app/src/main.py") == Path("my-app/src")
+
+        # Non-JPEG at root of source: should go to "."
+        txt_path = Path("readme.txt")
+        assert classify_file(txt_path, layout="preserve", relative_path="readme.txt") == Path(".")
+
+        # Empty relative_path: should fall back to "."
+        assert classify_file(txt_path, layout="preserve", relative_path="") == Path(".")
+
+        # Custom year_file_types: only jpg, not jpeg-like extensions
+        assert classify_file(jpeg_path, layout="preserve", relative_path="photo.jpg", year_file_types={"jpg"}) == Path("Images/2023")
+
+        # PNG with default year_file_types: should preserve structure, not year-based
+        png_path = Path("screenshot.png")
+        assert classify_file(png_path, layout="preserve", relative_path="project/screenshot.png") == Path("project")
+
+        # Empty year_file_types: no files are year-based, all preserve structure
+        assert classify_file(jpeg_path, layout="preserve", relative_path="vacation/photo.jpg", year_file_types=set()) == Path("vacation")
+
+@patch("archivist.classifier.get_exif_date")
+def test_get_file_year_exif(mock_get_exif):
+    mock_get_exif.return_value = datetime.datetime(2023, 7, 4)
+    assert _get_file_year(Path("test.jpg")) == "2023"
+
+@patch("archivist.classifier.get_exif_date")
+def test_get_file_month_exif(mock_get_exif):
+    mock_get_exif.return_value = datetime.datetime(2023, 7, 4)
+    assert _get_file_month(Path("test.jpg")) == "07"
+
+def test_year_based_extensions_default():
+    assert "jpg" in YEAR_BASED_EXTENSIONS
+    assert "jpeg" in YEAR_BASED_EXTENSIONS
+    assert "png" not in YEAR_BASED_EXTENSIONS
 
 def test_all_extension_map_categories():
     """Verify that all entries in EXTENSION_MAP return expected category."""

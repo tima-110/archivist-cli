@@ -19,10 +19,14 @@ dependencies = [
     "dropbox>=11.0.0",
     "python-magic>=0.4.27",
     "requests>=2.31.0",
+    "platformdirs>=4.0.0",
 ]
 
 [project.scripts]
 archivist = "archivist.main:app"
+
+[tool.setuptools]
+packages = ["archivist"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

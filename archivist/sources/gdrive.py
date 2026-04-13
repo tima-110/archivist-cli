@@ -42,16 +42,17 @@ class GDriveFileHandle(FileHandle):
     Google Drive implementation of FileHandle.
     """
     def __init__(
-        self, 
-        name: str, 
-        size: int, 
-        mtime: float, 
-        source_path: str, 
-        file_id: str, 
-        mime_type: str, 
-        source: 'GDriveSource'
+        self,
+        name: str,
+        size: int,
+        mtime: float,
+        source_path: str,
+        file_id: str,
+        mime_type: str,
+        source: 'GDriveSource',
+        relative_path: str = ""
     ):
-        super().__init__(name, size, mtime, source_path)
+        super().__init__(name, size, mtime, source_path, relative_path)
         self.file_id = file_id
         self.mime_type = mime_type
         self.source = source
@@ -267,6 +268,17 @@ class GDriveSource(Source):
                     parents = item.get('parents', [])
                     parent_id = parents[0] if parents else None
                     path = self._resolve_path(name, parent_id, folder_map)
+
+                    # Compute relative path by stripping root_path prefix
+                    relative_path = path
+                    if self.root_path:
+                        normalized_root = self.root_path.rstrip('/')
+                        if path.startswith(normalized_root + "/"):
+                            relative_path = path[len(normalized_root) + 1:]
+                        elif path == normalized_root:
+                            relative_path = name
+                    elif path.startswith("/"):
+                        relative_path = path.lstrip("/")
                     
                     # Apply root_path filter if defined
                     if self.root_path:
@@ -281,7 +293,8 @@ class GDriveSource(Source):
                         source_path=path,
                         file_id=file_id,
                         mime_type=mime_type,
-                        source=self
+                        source=self,
+                        relative_path=relative_path
                     )
                 
                 page_token = results.get('nextPageToken')

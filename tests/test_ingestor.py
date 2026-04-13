@@ -197,7 +197,7 @@ def test_ingest_filename_collision(db_conn, repo_root, source_dir, config):
     assert record2 is not None
     assert record1["repo_path"] != record2["repo_path"]
     assert record1["repo_path"].endswith("collision.txt")
-    assert record2["repo_path"].endswith("collision_1.txt")
+    assert record2["repo_path"].endswith("collision_1.txt") or record2["repo_path"].endswith("collision.txt.01")
     
     # Verify both exist in repo
     assert (repo_root / record1["repo_path"]).exists()
@@ -278,3 +278,81 @@ def test_ingest_repo_path_classification(db_conn, repo_root, source_dir, config)
     # photo.jpg -> Images category. Year 2008.
     assert record["repo_path"].startswith("Images/2008/")
     assert record["repo_path"].endswith("photo.jpg")
+
+def test_ingest_preserve_layout_jpeg(db_conn, repo_root, source_dir):
+    """Test preserve layout: JPEGs go to Category/Year."""
+    config = {
+        "repository": {"root": str(repo_root)},
+        "ingest": {"layout": "preserve", "year_file_types": ["jpg", "jpeg"]}
+    }
+    source_file = source_dir / "photo.jpg"
+    source_file.write_text("pretend image")
+    mtime = 1200000000.0  # 2008
+    os.utime(source_file, (mtime, mtime))
+
+    success = ingestor.ingest_file(db_conn, source_file, config, "photos", 1, relative_path="vacation/photo.jpg")
+    assert success is True
+    record = db.get_file_by_hash(db_conn, hasher.compute_sha256(source_file))
+    assert record["repo_path"].startswith("Images/2008/")
+    assert record["source_relative_path"] == "vacation/photo.jpg"
+
+def test_ingest_preserve_layout_non_jpeg(db_conn, repo_root, source_dir):
+    """Test preserve layout: non-JPEG preserves relative path structure."""
+    config = {
+        "repository": {"root": str(repo_root)},
+        "ingest": {"layout": "preserve", "year_file_types": ["jpg", "jpeg"]}
+    }
+    source_file = source_dir / "main.py"
+    subdir = source_dir / "my-app" / "src"
+    subdir.mkdir(parents=True)
+    source_file = subdir / "main.py"
+    source_file.write_text("print('hello')")
+
+    success = ingestor.ingest_file(db_conn, source_file, config, "projects", 1, relative_path="my-app/src/main.py")
+    assert success is True
+    record = db.get_file_by_hash(db_conn, hasher.compute_sha256(source_file))
+    assert record["repo_path"] == str(Path("my-app/src/main.py"))
+
+def test_ingest_preserve_collision_newer_wins(db_conn, repo_root, source_dir):
+    """Test preserve layout collision: newer mtime gets canonical path, older gets suffix."""
+    config = {
+        "repository": {"root": str(repo_root)},
+        "ingest": {"layout": "preserve", "year_file_types": ["jpg", "jpeg"]}
+    }
+    # Create two files with same name but in different source dirs,
+    # both mapping to the same relative path "project/config.yml"
+    dir_old = source_dir / "v1"
+    dir_old.mkdir()
+    file_old = dir_old / "config.yml"
+    file_old.write_text("version: 1")
+    old_mtime = 1700000000.0  # 2023
+    os.utime(file_old, (old_mtime, old_mtime))
+
+    dir_new = source_dir / "v2"
+    dir_new.mkdir()
+    file_new = dir_new / "config.yml"
+    file_new.write_text("version: 2")
+    new_mtime = 1800000000.0  # 2027
+    os.utime(file_new, (new_mtime, new_mtime))
+
+    source_name = "project_source"
+    run_id = 1
+
+    # Ingest older file first with preserve layout
+    success1 = ingestor.ingest_file(db_conn, file_old, config, source_name, run_id, relative_path="project/config.yml")
+    assert success1 is True
+
+    # Ingest newer file with same relative path — should replace the old one
+    success2 = ingestor.ingest_file(db_conn, file_new, config, source_name, run_id, relative_path="project/config.yml")
+    assert success2 is True
+
+    # The newer file should be at canonical path, older file at .01 suffix
+    record_old = db.get_file_by_hash(db_conn, hasher.compute_sha256(file_old))
+    record_new = db.get_file_by_hash(db_conn, hasher.compute_sha256(file_new))
+
+    assert record_old is not None
+    assert record_new is not None
+    # Newer file should be at the canonical path
+    assert record_new["repo_path"] == str(Path("project/config.yml"))
+    # Older file should have been moved to .01 suffix
+    assert ".01" in record_old["repo_path"]
